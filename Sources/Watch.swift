@@ -124,6 +124,9 @@ struct Saved: Codable, Equatable {
     @Published var typed = ""
     @Published var wrong: String?
     @Published var removing: String?
+    /// Domains without a full answer in the last check, and the last check of just one.
+    @Published fileprivate(set) var unanswered: Set<String> = []
+    @Published fileprivate(set) var checkedOne: (name: String, at: Date)?
     fileprivate weak var watch: Watch?
     var isChanged: Bool { data.domains.contains(where: \.isChanged) }
 
@@ -133,22 +136,24 @@ struct Saved: Codable, Equatable {
 
     private struct Found: Sendable { let domain: String, host: String, kind: Kind, records: [Kind: [String]]?, from: Resolver }
 
-    /// Checks every domain of this profile. Returns what could not be checked.
-    func check(_ session: URLSession, at now: Date) async -> [String] {
+    /// Checks every domain of this profile, or just one. Returns what could not be checked.
+    func check(_ session: URLSession, at now: Date, only: String? = nil) async -> [String] {
+        func wanted() -> [Domain] { data.domains.filter { only == nil || $0.name == only } }
         var failed: [String] = [], trouble: [String: String] = [:], changes: [String: [Change]] = [:]
 
         // 1. The domains in your accounts.
         var zones: [Provider: [String: Zone]] = [:]
-        for (p, k) in keys {
+        let source = wanted().first?.source
+        for (p, k) in keys where only == nil || source == nil || source == p {
             do { zones[p] = try await p.zones(k, session) } catch { failed.append(Self.text(error)) }
         }
-        for name in Set(zones.filter { keys[$0.key] != nil }.values.flatMap(\.keys)).sorted()
-        where !data.ignored.contains(name) && !data.domains.contains(where: { $0.name == name }) { data.domains.append(Domain(name: name)) }
+        if only == nil { for name in Set(zones.filter { keys[$0.key] != nil }.values.flatMap(\.keys)).sorted()
+        where !data.ignored.contains(name) && !data.domains.contains(where: { $0.name == name }) { data.domains.append(Domain(name: name)) } }
         data.domains.sort { $0.name < $1.name }
 
         // 2. Where each domain points, from public DNS. That also shows who can list its records.
-        var found = await Self.askAll(data.domains.map { ($0.name, $0.name, .ns) }, session)
-        for d in data.domains {
+        var found = await Self.askAll(wanted().map { ($0.name, $0.name, .ns) }, session)
+        for d in wanted() {
             let ns = found.first { $0.domain == d.name }?.records?[.ns] ?? d.dns.seen["\(d.name) NS"] ?? []
             guard let p = d.source ?? Provider.running(ns) else { continue }
             guard let key = keys[p] else {
@@ -181,7 +186,7 @@ struct Saved: Codable, Equatable {
         }
 
         // 3. Everything DNS can be asked, for the domains without a list.
-        found += await Self.askAll(data.domains.flatMap { d in d.questions.map { (d.name, $0.host, $0.kind) } }, session)
+        found += await Self.askAll(wanted().flatMap { d in d.questions.map { (d.name, $0.host, $0.kind) } }, session)
         // Only a difference costs a second question, to the other resolver.
         var agreed: Set<String> = []
         for f in found {
@@ -208,7 +213,9 @@ struct Saved: Codable, Equatable {
             let m = Self.message(list)
             watch.send((watch.profiles.count > 1 ? "\(data.name): " : "") + m.title, m.body, id)
         }
-        for i in data.domains.indices { data.domains[i].trouble = trouble[data.domains[i].name] }
+        for i in data.domains.indices where only == nil || data.domains[i].name == only { data.domains[i].trouble = trouble[data.domains[i].name] }
+        let silent = Set(found.filter { $0.records == nil }.map(\.domain))
+        unanswered = only.map { silent.contains($0) ? unanswered.union([$0]) : unanswered.subtracting([$0]) } ?? silent
         return failed
     }
 
@@ -515,6 +522,21 @@ struct Saved: Codable, Equatable {
         }
         checking = false
         schedule()
+        if again { again = false; await check() }
+    }
+
+    /// Checks one domain of the shown profile. The timer and the time of the last full check stay as they are.
+    func check(only name: String) async {
+        guard !checking, current.data.domains.contains(where: { $0.name == name }) else { return }
+        checking = true
+        let p = current, session = Resolver.session(), now = Date()
+        p.checkedOne = nil
+        let failed = await p.check(session, at: now, only: name)
+        session.finishTasksAndInvalidate()
+        save()
+        if failed.isEmpty { p.checkedOne = (name, now) }
+        else { problem = "Couldn't check everything. Moorenest will try again by itself. (\(failed[0]))" }
+        checking = false
         if again { again = false; await check() }
     }
 

@@ -110,8 +110,22 @@ import SwiftUI
     func settle() async { repeat { try? await Task.sleep(nanoseconds: 50_000_000) } while all.checking }
     await settle()
 
-    // Profiles
+    // One domain
     FakeNetwork.tampered = false; FakeNetwork.moved = false
+    let few = Watch(file: nil, sample: Saved(profiles: [ProfileData(id: "f", name: "F", domains: [Domain(name: "a.example"), Domain(name: "b.example")])]))
+    few.send = { _, _, _ in }
+    func seen(_ n: String) -> Bool { few.current.data.domains.first { $0.name == n }?.dns.seen.isEmpty == false }
+    FakeNetwork.silent = true
+    await few.check(only: "a.example")
+    expect(!seen("a.example") && few.current.unanswered == ["a.example"] && few.problem != nil && few.current.checkedOne == nil && !few.checking, "a domain without an answer says so")
+    FakeNetwork.silent = false
+    let last = few.lastCheck
+    await few.check(only: "a.example")
+    expect(seen("a.example") && !seen("b.example") && few.current.unanswered.isEmpty && few.current.checkedOne?.name == "a.example" && few.lastCheck == last, "only the chosen domain is checked")
+    await few.check()
+    expect(seen("b.example") && few.problem == nil && few.lastCheck != last, "and a full check does the rest")
+
+    // Profiles
     all.newName = " Client "; all.naming = ""; all.name()
     let client = all.current
     expect(all.profiles.map(\.data.name) == ["My domains", "Client"] && client !== w3 && client.data.domains.isEmpty && client.keys.isEmpty, "a new profile starts empty")
@@ -175,7 +189,7 @@ import SwiftUI
 
 /// Answers like Porkbun, Cloudflare and the resolvers do.
 final class FakeNetwork: URLProtocol {
-    nonisolated(unsafe) static var tampered = false, down = false, moved = false
+    nonisolated(unsafe) static var tampered = false, down = false, moved = false, silent = false
     override class func canInit(with r: URLRequest) -> Bool { true }
     override class func canonicalRequest(for r: URLRequest) -> URLRequest { r }
     override func stopLoading() {}
@@ -209,7 +223,7 @@ final class FakeNetwork: URLProtocol {
         default:        // a resolver: name servers for NS, and no records for anything else
             var q = Data()
             if let s = request.httpBodyStream { s.open(); var b = [UInt8](repeating: 0, count: 512); let n = s.read(&b, maxLength: 512); q = Data(b.prefix(max(0, n))) } else { q = request.httpBody ?? Data() }
-            guard q.count > 16 else { return (400, Data()) }
+            guard q.count > 16, !Self.silent else { return (400, Data()) }
             q[2] = 0x81; q[3] = 0x80
             if q[q.count - 3] == 2 {
                 let server = q.contains(Data("flare".utf8)) ? "a.ns.cloudflare.com" : Self.moved && q.contains(Data("pork".utf8)) ? "ns.evil.example" : "a.ns.porkbun.com"

@@ -32,7 +32,7 @@ struct WindowView: View {
                 }
             }.padding()
             Divider()
-            ProfileView(profile: watch.current, showsAccounts: watch.showsAccounts).id(watch.currentID)
+            ProfileView(profile: watch.current, watch: watch, showsAccounts: watch.showsAccounts).id(watch.currentID)
             Divider()
             HStack(spacing: 14) {
                 Picker("Check every", selection: Binding(get: { watch.minutes }, set: watch.every)) {
@@ -62,6 +62,7 @@ struct WindowView: View {
 
 struct ProfileView: View {
     @ObservedObject var profile: Profile
+    let watch: Watch
     let showsAccounts: Bool
 
     var body: some View {
@@ -79,7 +80,7 @@ struct ProfileView: View {
                 Text("No domains in this profile yet. Connect Porkbun or Cloudflare under Accounts to watch every record, or add a domain above.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView { DomainsView(profile: profile).padding() }
+                ScrollView { DomainsView(profile: profile, watch: watch).padding() }
             }
         }
     }
@@ -95,9 +96,10 @@ private func list(_ v: [String]) -> String { v.isEmpty ? "none" : v.joined(separ
 
 struct DomainsView: View {
     @ObservedObject var profile: Profile
+    let watch: Watch
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(profile.data.domains) { DomainCard(profile: profile, item: $0) }
+            ForEach(profile.data.domains) { DomainCard(profile: profile, watch: watch, item: $0) }
             if !profile.data.log.isEmpty {
                 Text("Changes").font(.headline).padding(.top, 8)
                 ForEach(Array(profile.data.log.prefix(50).enumerated()), id: \.offset) { _, c in
@@ -113,12 +115,13 @@ struct DomainsView: View {
 
 struct DomainCard: View {
     @ObservedObject var profile: Profile
+    @ObservedObject var watch: Watch
     let item: Domain
 
     private var note: String {
         if item.trouble != nil { return "Not every record" }
         if let s = item.source { return "Every record, from \(s.rawValue)" }
-        guard !item.dns.seen.isEmpty else { return "Not checked yet" }
+        guard !item.dns.seen.isEmpty else { return profile.unanswered.contains(item.name) ? "No answer from public DNS" : "Not checked yet" }
         if let p = Provider.running(item.dns.seen["\(item.name) NS"] ?? []) { return "Not every record: connect \(p.rawValue) under Accounts to see them all" }
         return "Not every record: only the names below can be watched"
     }
@@ -130,10 +133,13 @@ struct DomainCard: View {
                 Text(verbatim: item.name).font(.headline).textSelection(.enabled)
                 Label(note, systemImage: item.source != nil && item.trouble == nil ? "checkmark.circle" : "exclamationmark.circle").font(.callout).foregroundStyle(.secondary)
                 Spacer()
+                if let c = profile.checkedOne, c.name == item.name { Text("Checked \(c.at.formatted(date: .omitted, time: .shortened))").font(.callout).foregroundStyle(.secondary) }
                 if item.isChanged {
                     Label("Changed", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).fontWeight(.semibold)
                     Button("Accept") { profile.accept(item.name) }.help("These records are right: use them as the known ones")
                 }
+                Button { Task { await watch.check(only: item.name) } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless)
+                    .disabled(watch.checking).help("Check only this domain").accessibilityLabel("Check \(item.name)")
                 Button { profile.removing = item.name } label: { Image(systemName: "trash") }.buttonStyle(.borderless)
                     .help("Stop watching").accessibilityLabel("Stop watching \(item.name)")
                     .confirmationDialog("Stop watching \(item.name) and its subdomains?", isPresented: Binding(get: { profile.removing == item.name }, set: { if !$0 { profile.removing = nil } })) {
@@ -143,6 +149,9 @@ struct DomainCard: View {
             if let t = item.trouble {
                 Label(t, systemImage: "exclamationmark.triangle.fill").fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
                     .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
+            }
+            if !item.dns.seen.isEmpty, profile.unanswered.contains(item.name) {
+                Text("The last check got no full answer from public DNS, so records may be old.").font(.callout).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in

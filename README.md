@@ -25,13 +25,14 @@ running. Needs macOS 14 or later and only the Command Line Tools. `scripts/unins
 - The records found first count as the known ones, so look at them once. When they change you get a notification, and the
   window shows the old and the new ones. If the change is yours, click **Accept**. If not, the known records stay there to
   compare with.
-- It checks every 15 minutes at first; choose from 5 minutes to 24 hours at the bottom of the window.
+- It checks every 15 minutes at first; choose from 5 minutes to 24 hours at the bottom of the window. **Check Now** checks
+  everything at once, and the round arrow beside a domain only that one.
 - Quitting (⌘Q) stops the watching until you open it again or log in. Closing the window doesn't.
 
 ## How it works
 - **With an account,** it reads the list of domains and the records of each from the service itself. TTLs, notes and Porkbun's
   URL forwards are not compared. The name servers always come from public DNS, so it also notices when a domain is pointed somewhere else.
-- **Public DNS** is asked over HTTPS: Cloudflare (`cloudflare-dns.com`), and Google (`dns.google`) if that fails. A network in
+- **Public DNS** is asked over HTTPS: Cloudflare (`1.1.1.1`), and Google (`8.8.8.8`) if that fails. A network in
   between can't fake those answers, and an old answer in this Mac's own cache doesn't matter. **So the names you watch are sent
   to Cloudflare, and sometimes to Google.**
 - When an answer from public DNS differs, the other resolver is asked too. If both agree you hear about it at once; otherwise

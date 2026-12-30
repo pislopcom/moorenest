@@ -125,8 +125,9 @@ enum DNS {
 }
 
 /// Two public resolvers. HTTPS means that a network in between can't change what they say.
+/// By address, which their certificates cover: some networks don't let you look up their names.
 enum Resolver: String, CaseIterable {
-    case cloudflare = "https://cloudflare-dns.com/dns-query", google = "https://dns.google/dns-query"
+    case cloudflare = "https://1.1.1.1/dns-query", google = "https://8.8.8.8/dns-query"
     var other: Resolver { self == .cloudflare ? .google : .cloudflare }
 
     func ask(_ name: String, _ kind: Kind, _ session: URLSession) async throws -> [Kind: [String]] {
