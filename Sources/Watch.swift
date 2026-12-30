@@ -94,12 +94,15 @@ struct ProfileData: Codable, Equatable {
 struct Saved: Codable, Equatable {
     static let first = "main"
     var profiles = [ProfileData(id: first, name: "My domains")], current = first, minutes = 15
+    /// The addresses of the two DNS services, if they aren't the usual ones.
+    var resolvers: [String]?
 
     init(profiles: [ProfileData]? = nil) { if let profiles { self.profiles = profiles; current = profiles[0].id } }
     init(from d: Decoder) throws {
         enum Old: String, CodingKey { case domains, log, ignored }
         let c = try d.container(keyedBy: CodingKeys.self)
         minutes = try c.decode(Int.self, forKey: .minutes)
+        resolvers = try? c.decodeIfPresent([String].self, forKey: .resolvers)
         if c.contains(.profiles) {
             profiles = try c.decode([ProfileData].self, forKey: .profiles)
             current = try c.decode(String.self, forKey: .current)
@@ -138,6 +141,7 @@ struct Saved: Codable, Equatable {
 
     /// Checks every domain of this profile, or just one. Returns what could not be checked.
     func check(_ session: URLSession, at now: Date, only: String? = nil) async -> [String] {
+        let servers = watch?.resolvers ?? Resolver.usual
         func wanted() -> [Domain] { data.domains.filter { only == nil || $0.name == only } }
         var failed: [String] = [], trouble: [String: String] = [:], changes: [String: [Change]] = [:]
 
@@ -152,7 +156,7 @@ struct Saved: Codable, Equatable {
         data.domains.sort { $0.name < $1.name }
 
         // 2. Where each domain points, from public DNS. That also shows who can list its records.
-        var found = await Self.askAll(wanted().map { ($0.name, $0.name, .ns) }, session)
+        var found = await Self.askAll(wanted().map { ($0.name, $0.name, .ns) }, servers, session)
         for d in wanted() {
             let ns = found.first { $0.domain == d.name }?.records?[.ns] ?? d.dns.seen["\(d.name) NS"] ?? []
             guard let p = d.source ?? Provider.running(ns) else { continue }
@@ -186,13 +190,13 @@ struct Saved: Codable, Equatable {
         }
 
         // 3. Everything DNS can be asked, for the domains without a list.
-        found += await Self.askAll(wanted().flatMap { d in d.questions.map { (d.name, $0.host, $0.kind) } }, session)
+        found += await Self.askAll(wanted().flatMap { d in d.questions.map { (d.name, $0.host, $0.kind) } }, servers, session)
         // Only a difference costs a second question, to the other resolver.
         var agreed: Set<String> = []
         for f in found {
             guard let records = f.records, let seen = data.domains.first(where: { $0.name == f.domain })?.dns.seen,
                   records.contains(where: { r in seen["\(f.host) \(r.key.label)"].map { $0 != r.value } ?? false }),
-                  let second = try? await f.from.other.ask(f.host, f.kind, session) else { continue }
+                  let second = try? await servers.first(where: { $0 != f.from })?.ask(f.host, f.kind, session) else { continue }
             for (k, v) in records where second[k] == v { agreed.insert("\(f.host) \(k.label)") }
         }
         guard let watch, watch.profiles.contains(where: { $0 === self }) else { return [] }     // deleted meanwhile
@@ -221,14 +225,14 @@ struct Saved: Codable, Equatable {
 
     nonisolated static func text(_ e: Error) -> String { (e as? DNSError)?.errorDescription ?? e.localizedDescription }
 
-    nonisolated private static func askAll(_ questions: [(domain: String, host: String, kind: Kind)], _ session: URLSession) async -> [Found] {
+    nonisolated private static func askAll(_ questions: [(domain: String, host: String, kind: Kind)], _ servers: [Resolver], _ session: URLSession) async -> [Found] {
         await withTaskGroup(of: Found.self) { group in
             for q in questions {
                 group.addTask {
-                    for r in Resolver.allCases {
+                    for r in servers {
                         if let records = try? await r.ask(q.host, q.kind, session) { return Found(domain: q.domain, host: q.host, kind: q.kind, records: records, from: r) }
                     }
-                    return Found(domain: q.domain, host: q.host, kind: q.kind, records: nil, from: .cloudflare)
+                    return Found(domain: q.domain, host: q.host, kind: q.kind, records: nil, from: servers[0])
                 }
             }
             var all: [Found] = []
@@ -259,7 +263,7 @@ struct Saved: Codable, Equatable {
             let session = Resolver.session()
             for n in 2...max(2, labels.count) where domain == nil {
                 let part = labels.suffix(n).joined(separator: ".")
-                if let r = try? await Resolver.cloudflare.ask(part, .ns, session), r[.ns]?.isEmpty == false { domain = part }
+                if let r = try? await (watch?.resolvers ?? Resolver.usual)[0].ask(part, .ns, session), r[.ns]?.isEmpty == false { domain = part }
             }
             session.finishTasksAndInvalidate()
         }
@@ -346,6 +350,12 @@ struct Saved: Codable, Equatable {
     @Published var naming: String?
     @Published var newName = ""
     @Published var deleting = false
+    /// The DNS service that is asked, and the one that confirms.
+    @Published private(set) var resolvers = Resolver.usual
+    @Published var dnsTyped = ["", ""]
+    @Published var dnsOther: Set<Int> = []      // where an address is being typed
+    @Published private(set) var dnsProblem: String?
+    @Published private(set) var dnsTesting = false
     var current: Profile { profiles.first { $0.id == currentID } ?? profiles[0] }
 
     static let choices = [5, 15, 30, 60, 180, 360, 720, 1440]
@@ -376,6 +386,7 @@ struct Saved: Codable, Equatable {
                 problem = "The saved records were damaged, so Moorenest started again. The old file is kept as \(aside.lastPathComponent)."
             }
         }
+        resolvers = Resolver.pair(saved.resolvers)
         last = saved; minutes = saved.minutes; currentID = saved.current
         profiles = saved.profiles.map { Profile($0, self) }
     }
@@ -384,6 +395,7 @@ struct Saved: Codable, Equatable {
     var saved: Saved {
         var s = Saved(profiles: profiles.map(\.data))
         s.current = currentID; s.minutes = minutes
+        s.resolvers = resolvers == Resolver.usual ? nil : resolvers.map(\.url)
         return s
     }
     func save() {
@@ -449,6 +461,31 @@ struct Saved: Codable, Equatable {
         if all[id]?.isEmpty == true { all[id] = nil }
         try writeKeys(all)
         allKeys = all
+    }
+
+    // MARK: DNS services
+
+    /// Uses this service as the first or second one, if it answers. Choosing the one in the other place swaps them.
+    func use(_ r: Resolver?, at i: Int) async {
+        guard !dnsTesting else { return }
+        dnsProblem = nil
+        guard let r else { dnsProblem = "Type an address that starts with https://, like https://dns.example.com/dns-query."; return }
+        if resolvers[i] != r {
+            if resolvers[1 - i] == r { resolvers.swapAt(0, 1) }
+            else {
+                dnsTesting = true
+                let session = Resolver.session()
+                let answer = try? await r.ask("example.com", .ns, session)
+                session.finishTasksAndInvalidate()
+                dnsTesting = false
+                guard answer?[.ns]?.isEmpty == false else { dnsProblem = "\(r.name) didn't answer, so nothing was changed."; return }
+                guard resolvers[1 - i] != r else { return }
+                resolvers[i] = r
+            }
+            save()
+            Task { await check() }
+        }
+        dnsOther.remove(i); dnsTyped[i] = ""
     }
 
     // MARK: When to check

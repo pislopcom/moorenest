@@ -14,7 +14,7 @@ running. Needs macOS 14 or later and only the Command Line Tools. `scripts/unins
 - **Profiles** keep groups of domains apart, such as yours and those of each client. Each has its own domains, changes and
   accounts. Make, rename and delete them with **Edit Profiles** at the top. All of them are checked, whichever one is shown,
   and with more than one the notification starts with the name of the profile. The interval is the same for all.
-- **Every record:** DNS has no way to list the records of a domain, but the service that runs it can. Under **Accounts**,
+- **Every record:** DNS has no way to list the records of a domain, but the service that runs it can. Under **Accounts & DNS**,
   connect Porkbun, Cloudflare or both with a read-only key. Your domains are then added by themselves, and every record is
   watched, also under subdomains that are created later.
   - Porkbun: an API key with the read-only permission, and API access turned on for each domain.
@@ -34,7 +34,8 @@ running. Needs macOS 14 or later and only the Command Line Tools. `scripts/unins
   URL forwards are not compared. The name servers always come from public DNS, so it also notices when a domain is pointed somewhere else.
 - **Public DNS** is asked over HTTPS: Cloudflare (`1.1.1.1`), and Google (`8.8.8.8`) if that fails. A network in
   between can't fake those answers, and an old answer in this Mac's own cache doesn't matter. **So the names you watch are sent
-  to Cloudflare, and sometimes to Google.**
+  to Cloudflare, and sometimes to Google.** Under **Accounts & DNS** you can choose others: Quad9 (`9.9.9.10`, which doesn't filter), or a server of
+  your own that speaks DNS over HTTPS. The DNS of your network can't be chosen, since it could hide a change.
 - When an answer from public DNS differs, the other resolver is asked too. If both agree you hear about it at once; otherwise
   only if the next check says the same. Such a change can stay hidden for as long as its time to live (TTL).
 - **Keys** are only kept in the login keychain, and only sent to the service they belong to. The app never changes a record,
@@ -52,7 +53,7 @@ running. Needs macOS 14 or later and only the Command Line Tools. `scripts/unins
 `~/Applications/Moorenest.app/Contents/MacOS/Moorenest` with:
 - `--check` tests names, DNS answers, the rules for changes, saving, and accounts against made-up servers. The build runs it too.
 - `--check-online` starts with a wrong record for example.com and expects one alarm.
-- `--lookup <name>` prints what both resolvers say.
+- `--lookup <name>` prints what Cloudflare, Google and Quad9 say.
 - `--render <dir>` saves pictures of the window in light and dark.
 
 ## Bugs and ideas

@@ -124,14 +124,36 @@ enum DNS {
     }
 }
 
-/// Two public resolvers. HTTPS means that a network in between can't change what they say.
-/// By address, which their certificates cover: some networks don't let you look up their names.
-enum Resolver: String, CaseIterable {
-    case cloudflare = "https://1.1.1.1/dns-query", google = "https://8.8.8.8/dns-query"
-    var other: Resolver { self == .cloudflare ? .google : .cloudflare }
+/// A DNS service that is asked over HTTPS, so that a network in between can't change what it says.
+struct Resolver: Hashable, Sendable {
+    let url: String
+    /// By address, which their certificates cover: some networks don't let you look up their names. Quad9's is the one
+    /// that doesn't filter, as a blocked name would look like a change.
+    static let cloudflare = Resolver(url: "https://1.1.1.1/dns-query"), google = Resolver(url: "https://8.8.8.8/dns-query"),
+               quad9 = Resolver(url: "https://9.9.9.10/dns-query")
+    static let known = [cloudflare, google, quad9], usual = [cloudflare, google]
+    var name: String {
+        switch self { case .cloudflare: "Cloudflare"; case .google: "Google"; case .quad9: "Quad9"; default: URL(string: url)?.host ?? url }
+    }
+
+    /// A server of your own. Only HTTPS, and "/dns-query" if there is no path.
+    static func custom(_ typed: String) -> Resolver? {
+        let s = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.count < 500, var c = URLComponents(string: s.contains("://") ? s : "https://" + s), c.scheme?.lowercased() == "https",
+              let host = c.host, !host.isEmpty, c.user == nil, c.password == nil, c.query == nil, c.fragment == nil else { return nil }
+        c.scheme = "https"; c.host = host.lowercased()
+        if c.path.isEmpty || c.path == "/" { c.path = "/dns-query" }
+        return c.url.map { Resolver(url: $0.absoluteString) }
+    }
+    /// Two different ones, as the second confirms what the first says. Anything else gives the usual two.
+    static func pair(_ saved: [String]?) -> [Resolver] {
+        let r = (saved ?? []).compactMap(custom)
+        return r.count == 2 && r[0] != r[1] ? r : usual
+    }
 
     func ask(_ name: String, _ kind: Kind, _ session: URLSession) async throws -> [Kind: [String]] {
-        var r = URLRequest(url: URL(string: rawValue)!)
+        guard let address = URL(string: url) else { throw DNSError("That address can't be used") }
+        var r = URLRequest(url: address)
         r.httpMethod = "POST"
         r.httpBody = DNS.query(name, kind)
         r.setValue("application/dns-message", forHTTPHeaderField: "Content-Type")

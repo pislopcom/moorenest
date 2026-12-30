@@ -125,6 +125,22 @@ import SwiftUI
     await few.check()
     expect(seen("b.example") && few.problem == nil && few.lastCheck != last, "and a full check does the rest")
 
+    // DNS services
+    expect(["https://DNS.example/x", "dns.example", "https://dns.example/"].map { Resolver.custom($0)?.url } == ["https://dns.example/x", "https://dns.example/dns-query", "https://dns.example/dns-query"]
+           && ["http://dns.example", "", "https://", "ftp://a.example", "https://u:p@dns.example", "https://dns.example/?q=1"].allSatisfy { Resolver.custom($0) == nil }, "only encrypted DNS servers")
+    expect(Resolver.pair(nil) == Resolver.usual && Resolver.pair(["https://a.example/q", "https://a.example/q"]) == Resolver.usual
+           && Resolver.pair(["https://a.example/q", "http://b.example"]) == Resolver.usual && Resolver.pair([Resolver.quad9.url, "https://a.example/q"]).map(\.name) == ["Quad9", "a.example"], "always two different ones")
+    FakeNetwork.silent = true
+    await few.use(.quad9, at: 0)
+    expect(few.resolvers == Resolver.usual && few.dnsProblem?.hasPrefix("Quad9 didn't answer") == true, "a service that doesn't answer isn't used")
+    FakeNetwork.silent = false
+    await few.use(.google, at: 0)
+    expect(few.resolvers == [.google, .cloudflare], "choosing the other one swaps them")
+    await few.use(Resolver.custom("dns.example"), at: 1)
+    expect(few.resolvers.map(\.name) == ["Google", "dns.example"] && few.saved.resolvers == [Resolver.google.url, "https://dns.example/dns-query"] && few.dnsProblem == nil
+           && (try? JSONDecoder().decode(Saved.self, from: JSONEncoder().encode(few.saved)))?.resolvers == few.saved.resolvers, "your own server is kept")
+    while few.checking { try? await Task.sleep(nanoseconds: 20_000_000) }
+
     // Profiles
     all.newName = " Client "; all.naming = ""; all.name()
     let client = all.current
@@ -269,8 +285,9 @@ final class FakeNetwork: URLProtocol {
         for (theme, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             let watch = Watch(file: nil, sample: data)
             watch.showsAccounts = file == "accounts"
-            let v = NSHostingView(rootView: WindowView(watch: watch).frame(width: 780, height: 640).background(Color(nsColor: .windowBackgroundColor)))
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 640), styleMask: .borderless, backing: .buffered, defer: false)
+            let height: CGFloat = file == "accounts" ? 900 : 640
+            let v = NSHostingView(rootView: WindowView(watch: watch).frame(width: 780, height: height).background(Color(nsColor: .windowBackgroundColor)))
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: height), styleMask: .borderless, backing: .buffered, defer: false)
             w.appearance = NSAppearance(named: look)
             w.contentView = v
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))

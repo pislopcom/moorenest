@@ -105,8 +105,8 @@ if let typed = option("--lookup") {
     Task {
         let session = Resolver.session()
         var ok = true
-        for r in Resolver.allCases {
-            print(r.rawValue)
+        for r in Resolver.known {
+            print("\(r.name), \(r.url)")
             for k in Kind.asked {
                 do { for (t, v) in try await r.ask(name, k, session).sorted(by: { $0.key.rawValue < $1.key.rawValue }) where !v.isEmpty { print("  \(t.label): \(v.joined(separator: " | "))") } }
                 catch { ok = false; print("  \(k.label): \(error.localizedDescription)") }

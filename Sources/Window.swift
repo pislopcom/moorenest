@@ -39,7 +39,7 @@ struct WindowView: View {
                     ForEach(Watch.choices, id: \.self) { Text(verbatim: $0 < 60 ? "\($0) minutes" : $0 == 60 ? "hour" : "\($0 / 60) hours").tag($0) }
                 }.fixedSize()
                 Toggle("Open at login", isOn: $watch.openAtLogin).help(watch.loginProblem ?? "Runs in the background from login")
-                Button(watch.showsAccounts ? "Done" : "Accounts…") { watch.showsAccounts.toggle() }
+                Button(watch.showsAccounts ? "Done" : "Accounts & DNS…") { watch.showsAccounts.toggle() }
                 Spacer()
                 Text(watch.checking ? "Checking…" : watch.lastCheck.map { "Checked \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
                     .foregroundStyle(.secondary)
@@ -67,7 +67,7 @@ struct ProfileView: View {
 
     var body: some View {
         if showsAccounts {
-            ScrollView { AccountsView(profile: profile).padding() }.frame(maxHeight: .infinity)
+            ScrollView { VStack(spacing: 28) { AccountsView(profile: profile); DNSView(watch: watch) }.padding() }.frame(maxHeight: .infinity)
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -77,7 +77,7 @@ struct ProfileView: View {
                 if let wrong = profile.wrong { Text(wrong).foregroundStyle(.red).font(.callout) }
             }.padding([.horizontal, .top])
             if profile.data.domains.isEmpty {
-                Text("No domains in this profile yet. Connect Porkbun or Cloudflare under Accounts to watch every record, or add a domain above.")
+                Text("No domains in this profile yet. Connect Porkbun or Cloudflare under Accounts & DNS to watch every record, or add a domain above.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView { DomainsView(profile: profile, watch: watch).padding() }
@@ -122,7 +122,7 @@ struct DomainCard: View {
         if item.trouble != nil { return "Not every record" }
         if let s = item.source { return "Every record, from \(s.rawValue)" }
         guard !item.dns.seen.isEmpty else { return profile.unanswered.contains(item.name) ? "No answer from public DNS" : "Not checked yet" }
-        if let p = Provider.running(item.dns.seen["\(item.name) NS"] ?? []) { return "Not every record: connect \(p.rawValue) under Accounts to see them all" }
+        if let p = Provider.running(item.dns.seen["\(item.name) NS"] ?? []) { return "Not every record: connect \(p.rawValue) under Accounts & DNS to see them all" }
         return "Not every record: only the names below can be watched"
     }
 
@@ -184,6 +184,42 @@ struct DomainCard: View {
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(item.isChanged ? Color.red : Color(nsColor: .separatorColor)))
     }
+}
+
+struct DNSView: View {
+    @ObservedObject var watch: Watch
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Public DNS, for all profiles").font(.headline)
+            Text("These services are asked where your domains point, always encrypted. So they see the names you watch. The second one is asked if the first doesn't answer, and to confirm a change.")
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 10) {
+                row(0, "First"); row(1, "Second")
+                if watch.dnsTesting { Text("Testing…").font(.callout).foregroundStyle(.secondary) }
+                if let p = watch.dnsProblem { Text(verbatim: p).font(.callout).foregroundStyle(.red) }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private func row(_ i: Int, _ title: String) -> some View {
+        let now = watch.resolvers[i], all = Resolver.known + (Resolver.known.contains(now) ? [] : [now])
+        return HStack {
+            Text(title).frame(width: 60, alignment: .leading)
+            Picker(title, selection: Binding<Resolver?>(get: { watch.dnsOther.contains(i) ? nil : now }, set: { r in
+                if let r { watch.dnsOther.remove(i); Task { await watch.use(r, at: i) } } else { watch.dnsOther.insert(i) }
+            })) {
+                ForEach(all, id: \.self) { Text(verbatim: $0.name).tag(Optional($0)) }
+                Text("Other…").tag(Resolver?.none)
+            }.labelsHidden().fixedSize()
+            if watch.dnsOther.contains(i) {
+                TextField("Address", text: $watch.dnsTyped[i], prompt: Text(verbatim: "https://dns.example.com/dns-query")).textFieldStyle(.roundedBorder).onSubmit { apply(i) }
+                Button("Use") { apply(i) }.disabled(watch.dnsTyped[i].isEmpty)
+            }
+        }.disabled(watch.dnsTesting)
+    }
+    private func apply(_ i: Int) { Task { await watch.use(Resolver.custom(watch.dnsTyped[i]), at: i) } }
 }
 
 struct AccountsView: View {
